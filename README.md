@@ -37,9 +37,10 @@ routing-os/
     globals.css        ← Dark theme, teal (#0BD5A8), scroll styles
     api/
       enrich/route.ts  ← Free enrichment API (Wikipedia + DuckDuckGo + Clearbit)
+      intel/route.ts   ← Live company intel API (Google News RSS + Bing RSS + GitHub)
   lib/
     engine.ts          ← Types, local scorer, CSV/JSON parser, normalizer, copywriting
-    groq.ts            ← Groq key pool, batch scorer, smart prefilter
+    groq.ts            ← Groq key pool, batch scorer, smart prefilter, intel-aware scoring
     openrouter.ts      ← OpenRouter client (message drafts, 7-gate analysis)
   package.json
   tailwind.config.ts
@@ -124,7 +125,43 @@ Enrichment results are cached in `localStorage` — subsequent runs reuse cached
 
 ---
 
-### 3. Smart Prefilter
+### 3. Live Company Intel (Free, No Keys)
+
+Before AI scoring runs, Routing OS fetches real-time signals for every entity via `/api/intel`. This is best-effort — if it fails or times out, scoring continues unaffected.
+
+**Source 1 — Google News RSS**
+```
+GET https://news.google.com/rss/search?q={company+name}&hl=en-US&gl=US&ceid=US:en
+```
+Returns the top 3 recent headlines + publish dates for the company. No API key required.
+
+**Source 2 — Bing News RSS (fallback)**
+```
+GET https://www.bing.com/news/search?q={company}&format=RSS
+```
+Used only if Google News returns no results.
+
+**Source 3 — GitHub Org Events (if website provided)**
+```
+GET https://api.github.com/orgs/{domain-prefix}/events?per_page=3
+```
+Surfaces recent public activity (pushes, releases, PRs) for companies with a matching GitHub org.
+
+All fetches use `AbortSignal.timeout(5000)`. Results are cached in `localStorage` under `ros2.intel`.
+
+**How intel flows into scoring:**
+
+1. **UI badge** — A `📡 Live Intel` section appears in each dataset panel per company with headlines available, expandable inline to read them.
+2. **AI context** — The top 2 headlines per entity are appended to the Groq scoring prompt, so the AI sees fresh market signals when evaluating fit. For example:
+   ```
+   Supply recent news: Northstar Staffing opens Denver office | Northstar named top recruiter 2025
+   Demand recent news: Aster Data raises $24M Series B | Aster Data plans 30 engineering hires
+   ```
+   This makes `whyNow` and `bridge` reasoning significantly more grounded in current reality.
+
+---
+
+### 4. Smart Prefilter
 
 Before sending pairs to the Groq API, the prefilter eliminates pairs that are clearly incompatible, to avoid wasting API calls.
 
@@ -144,7 +181,7 @@ For a 100 × 100 dataset, a typical prefilter pass rate is 70–95%. The exact n
 
 ---
 
-### 4. Groq AI Scoring
+### 5. Groq AI Scoring
 
 Every pair that passes prefilter is sent to Groq for AI scoring.
 
@@ -188,7 +225,7 @@ Every pair that passes prefilter is sent to Groq for AI scoring.
 
 ---
 
-### 5. Multi-Key Pool & Batch Orchestration
+### 6. Multi-Key Pool & Batch Orchestration
 
 **Batch size:** 10 pairs per batch (concurrent `Promise.all`)
 
@@ -207,7 +244,7 @@ The `GroqKeyPool` class round-robins across keys and marks individual keys as ra
 
 ---
 
-### 6. Local Fallback Scorer
+### 7. Local Fallback Scorer
 
 When no Groq key is set, the local scorer runs instantly (no API calls, no latency).
 
@@ -232,7 +269,7 @@ Local scores are directionally correct but less nuanced than AI scores. They are
 
 ---
 
-### 7. Live Match Matrix
+### 8. Live Match Matrix
 
 During Groq AI scoring, a full-screen matrix overlay shows real-time progress:
 
@@ -245,7 +282,7 @@ During Groq AI scoring, a full-screen matrix overlay shows real-time progress:
 
 ---
 
-### 8. OpenRouter (Message Drafting)
+### 9. OpenRouter (Message Drafting)
 
 OpenRouter is used exclusively for **message drafting and analysis**. Matching always uses Groq.
 
@@ -412,5 +449,5 @@ The `.git` folder with initial commit is included in the zip.
 | AI Matching | Groq API (llama-3.3-70b-versatile) |
 | AI Drafting | OpenRouter (any model, free tier supported) |
 | Enrichment | Wikipedia REST + DuckDuckGo Instant Answer + Clearbit Autocomplete |
-| Storage | localStorage (settings, run history, enrichment cache) |
+| Storage | localStorage (settings, run history, enrichment cache, live intel cache) |
 | Deployment | Vercel / any Node.js host (Next.js standalone output) |
