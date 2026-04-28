@@ -24,14 +24,14 @@ import {
 import {
   batchScore, smartPrefilter, GroqKeyPool,
   CONCURRENCY, MAX_PER_SIDE, sleep,
-  type Pair,
+  type Pair, type IntelMap, type LiveIntel,
 } from "@/lib/groq";
 import {
   generateMessageOR, draftMatchIntro, analyzeReplyOR,
   draftConnectorMessage, FREE_MODELS,
 } from "@/lib/openrouter";
 
-// â”€â”€â”€ Section keys â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Section keys ────────────────────────────────────────────────────────────
 
 type SectionKey =
   | "launcher" | "station"  | "simulator"     | "introductions"
@@ -63,9 +63,10 @@ const STORAGE = {
   inbound:   "ros2.inbound",
   simulator: "ros2.simulator",
   enrich:    "ros2.enrich",
+  intel:     "ros2.intel",
 };
 
-// â”€â”€â”€ Hooks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Hooks ───────────────────────────────────────────────────────────────────
 
 function useLocalState<T>(key: string, fallback: T) {
   const [state, setState] = useState<T>(fallback);
@@ -78,7 +79,7 @@ function useLocalState<T>(key: string, fallback: T) {
   return [state, setState] as const;
 }
 
-// â”€â”€â”€ Enrichment cache â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Enrichment cache ─────────────────────────────────────────────────────────
 
 function useEnrichCache() {
   const [cache, setCache] = useLocalState<Record<string, Partial<Entity>>>(STORAGE.enrich, {});
@@ -119,7 +120,35 @@ function useEnrichCache() {
   return { enrich, cache };
 }
 
-// â”€â”€â”€ Primitive UI â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Intel cache ──────────────────────────────────────────────────────────────
+
+function useIntelCache() {
+  const [intel, setIntel] = useLocalState<IntelMap>(STORAGE.intel, {});
+
+  const fetchIntel = useCallback(async (entities: { name: string; website?: string }[]) => {
+    const toFetch = entities.filter((e) => !intel[e.name]);
+    for (const e of toFetch) {
+      try {
+        const res = await fetch("/api/intel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: e.name, website: e.website }),
+        });
+        if (res.ok) {
+          const data = await res.json() as LiveIntel;
+          if (data.headlines?.length || data.signals?.length) {
+            setIntel((prev) => ({ ...prev, [e.name]: data }));
+          }
+        }
+      } catch { /* best-effort */ }
+      await sleep(200);
+    }
+  }, [intel, setIntel]);
+
+  return { intel, fetchIntel };
+}
+
+// ─── Primitive UI ─────────────────────────────────────────────────────────────
 
 function Card({ title, icon: Icon, children, className = "" }: {
   title?: string; icon?: React.ElementType; children: React.ReactNode; className?: string;
@@ -205,7 +234,7 @@ function CategoryDot({ cat }: { cat: MatchCategory }) {
 
 type MatchCategory = "Strong" | "Actionable" | "Weak";
 
-// â”€â”€â”€ Live Match Matrix â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Live Match Matrix ────────────────────────────────────────────────────────
 
 type CellState = "pending" | "scoring" | "Strong" | "Actionable" | "Weak" | "error";
 
@@ -225,7 +254,7 @@ function LiveMatchMatrix({
   const visSupply = supply.slice(0, MAX_ROWS);
   const visDemand = demand.slice(0, MAX_COLS);
 
-  // Build a lookup: "s_idx:d_idx" â†’ CellState
+  // Build a lookup: "s_idx:d_idx" → CellState
   const cellMap = useMemo(() => {
     const m: Record<string, CellState> = {};
     results.forEach((r) => {
@@ -263,9 +292,9 @@ function LiveMatchMatrix({
             Live Match Matrix
           </span>
           <span className="text-sm text-zinc-500">
-            {progress.current}/{progress.total} pairs Â· {pct}%
-            {progress.skipped > 0 && ` Â· ${progress.skipped} skipped by prefilter`}
-            {progress.errors > 0 && ` Â· ${progress.errors} errors`}
+            {progress.current}/{progress.total} pairs · {pct}%
+            {progress.skipped > 0 && ` · ${progress.skipped} skipped by prefilter`}
+            {progress.errors > 0 && ` · ${progress.errors} errors`}
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -313,7 +342,7 @@ function LiveMatchMatrix({
                 return (
                   <div
                     key={di}
-                    title={`${s.name} â†” ${visDemand[di]?.name}`}
+                    title={`${s.name} ↔ ${visDemand[di]?.name}`}
                     className={`w-7 h-7 flex-shrink-0 rounded border transition-all duration-300 ${cellColor(state)}`}
                   />
                 );
@@ -347,15 +376,62 @@ function LiveMatchMatrix({
   );
 }
 
-// â”€â”€â”€ Dataset Input â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Dataset Input ────────────────────────────────────────────────────────────
 
 const FIELD_OPTIONS = ["name","description","signals","industry","location","size","website","(ignore)"] as const;
 type FieldKey = typeof FIELD_OPTIONS[number];
 
-function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder }: {
+// ─── Live Intel Panel ─────────────────────────────────────────────────────────
+
+function LiveIntelPanel({ intel }: { intel: IntelMap }) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const entries = Object.entries(intel).filter(([, v]) => v.headlines?.length > 0);
+  if (!entries.length) return null;
+  return (
+    <div className="space-y-1.5">
+      <div className="text-[10px] uppercase tracking-wider text-zinc-600 flex items-center gap-1">
+        <span>📡</span> Live Intel
+      </div>
+      {entries.map(([name, data]) => (
+        <div key={name} className="rounded-lg border border-white/[0.06] bg-[#060910]">
+          <button
+            onClick={() => setExpanded(expanded === name ? null : name)}
+            className="w-full flex items-center justify-between px-3 py-2 text-left"
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-medium text-zinc-300 truncate max-w-[160px]">{name}</span>
+              <span className="text-[9px] bg-[#0BD5A8]/10 border border-[#0BD5A8]/20 text-[#0BD5A8] px-1.5 py-0.5 rounded-full">
+                {data.headlines.length} headlines
+              </span>
+            </div>
+            <ChevronRight className={`h-3 w-3 text-zinc-700 flex-shrink-0 transition-transform ${expanded === name ? "rotate-90" : ""}`} />
+          </button>
+          {expanded === name && (
+            <div className="px-3 pb-3 space-y-1.5 border-t border-white/[0.05]">
+              {data.headlines.map((h, i) => (
+                <div key={i} className="text-[10px] text-zinc-400 leading-relaxed flex items-start gap-1.5 pt-1.5">
+                  <span className="text-zinc-700 flex-shrink-0 mt-0.5">→</span>
+                  <span>{h}</span>
+                </div>
+              ))}
+              <div className="text-[9px] text-zinc-700 pt-1">
+                Last activity: {new Date(data.lastActivity).toLocaleDateString()}
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ─── Dataset Input ─────────────────────────────────────────────────────────────
+
+function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder, intel }: {
   label: string; isA: boolean;
   onRecords: (records: Entity[], ctx: string) => void;
   sampleCSV: string; ctxPlaceholder: string;
+  intel?: IntelMap;
 }) {
   const [mode,     setMode]     = useState<"upload" | "paste">("upload");
   const [paste,    setPaste]    = useState("");
@@ -413,14 +489,14 @@ function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder }: {
         enrich(entities, (updated) => { onRecords(updated, context); setEnriching(false); });
       } else {
         const { headers, rows } = parseCSVText(trimmed);
-        if (!headers.length) { setErr("Could not parse CSV â€” check column headers"); return; }
+        if (!headers.length) { setErr("Could not parse CSV — check column headers"); return; }
         setRaw({ type: "csv", headers, rows });
         const initMap: Record<number, FieldKey> = {};
         headers.forEach((h, i) => {
           const kl = h.toLowerCase().replace(/[\s\-]/g, "_");
           const found = FIELD_OPTIONS.find((f) => f !== "(ignore)" && (kl === f || kl.includes(f) || f.includes(kl)));
           initMap[i] = (found ?? "(ignore)") as FieldKey;
-          // Special case: company_name â†’ name
+          // Special case: company_name → name
           if (kl === "company_name" || kl === "company") initMap[i] = "name";
         });
         setMapping(initMap);
@@ -451,7 +527,7 @@ function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder }: {
       <div className="flex items-center justify-between">
         <span className={`text-xs font-bold uppercase tracking-wider ${isA ? "text-[#0BD5A8]" : "text-amber-400"}`}>{label}</span>
         <div className="flex items-center gap-2">
-          {enriching && <span className="text-[10px] text-zinc-500 flex items-center gap-1"><RefreshCw className="h-3 w-3 animate-spin" />Enrichingâ€¦</span>}
+          {enriching && <span className="text-[10px] text-zinc-500 flex items-center gap-1"><RefreshCw className="h-3 w-3 animate-spin" />Enriching…</span>}
           {count > 0 && <Pill accent={isA}>{count} records</Pill>}
         </div>
       </div>
@@ -461,7 +537,7 @@ function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder }: {
         {(["upload","paste"] as const).map((t) => (
           <button key={t} onClick={() => setMode(t)}
             className={`flex-1 py-2 text-xs uppercase tracking-wider transition-colors border-b-2 -mb-px ${mode === t ? `${ac} font-medium` : "border-transparent text-zinc-600 hover:text-zinc-400"}`}>
-            {t === "upload" ? "â†‘ Upload" : "âŒ¨ Paste"}
+            {t === "upload" ? "↑ Upload" : "⌨ Paste"}
           </button>
         ))}
       </div>
@@ -478,7 +554,7 @@ function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder }: {
             onChange={(e) => { handleFile(e.target.files?.[0]); e.target.value = ""; }} />
           <Upload className="h-5 w-5 text-zinc-600 mx-auto mb-2" />
           <div className="text-xs text-zinc-500">Drop CSV, JSON, or any text file</div>
-          <div className="text-[10px] text-zinc-700 mt-1">Smart field detection Â· Sparse data auto-enriched for free</div>
+          <div className="text-[10px] text-zinc-700 mt-1">Smart field detection · Sparse data auto-enriched for free</div>
         </div>
       ) : (
         <div>
@@ -504,7 +580,7 @@ function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder }: {
             {raw.headers.map((h, i) => (
               <div key={i} className="flex items-center gap-1.5">
                 <span className="text-[10px] text-zinc-500 w-20 truncate">{h}</span>
-                <span className="text-zinc-700 text-[10px]">â†’</span>
+                <span className="text-zinc-700 text-[10px]">→</span>
                 <select value={mapping[i] ?? "(ignore)"} onChange={(e) => setMapping({ ...mapping, [i]: e.target.value as FieldKey })}
                   className="flex-1 bg-[#060910] border border-white/[0.07] text-zinc-300 text-[10px] px-1.5 py-1 rounded focus:outline-none">
                   {FIELD_OPTIONS.map((f) => <option key={f}>{f}</option>)}
@@ -518,7 +594,7 @@ function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder }: {
 
       {raw?.type === "json" && (
         <div className="text-xs text-[#0BD5A8] flex items-center gap-1">
-          <CheckCircle2 className="h-3 w-3" />JSON parsed Â· {count} records Â· fields auto-mapped
+          <CheckCircle2 className="h-3 w-3" />JSON parsed · {count} records · fields auto-mapped
         </div>
       )}
 
@@ -533,11 +609,16 @@ function DatasetInput({ label, isA, onRecords, sampleCSV, ctxPlaceholder }: {
       <Btn onClick={() => ingest(sampleCSV)} small variant="ghost" className="w-full justify-center">
         Load sample data
       </Btn>
+
+      {/* Live Intel badges */}
+      {intel && Object.keys(intel).length > 0 && (
+        <LiveIntelPanel intel={intel} />
+      )}
     </div>
   );
 }
 
-// â”€â”€â”€ Match Card â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Match Card ───────────────────────────────────────────────────────────────
 
 function MatchCard({ result, settings }: { result: MatchResult; settings: Settings }) {
   const [open, setOpen] = useState(false);
@@ -570,7 +651,7 @@ function MatchCard({ result, settings }: { result: MatchResult; settings: Settin
         <CategoryDot cat={result.category} />
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-medium text-zinc-100">{result.supply.name} â†” {result.demand.name}</span>
+            <span className="text-sm font-medium text-zinc-100">{result.supply.name} ↔ {result.demand.name}</span>
             <div className="flex items-center gap-2">
               <span className="font-mono text-xs text-zinc-500">{result.score}</span>
               <Pill accent={result.category === "Strong"} color={result.category === "Actionable" ? "amber" : undefined}>
@@ -582,7 +663,7 @@ function MatchCard({ result, settings }: { result: MatchResult; settings: Settin
             </div>
           </div>
           <div className="mt-0.5 text-xs text-zinc-500 truncate">{result.brief}</div>
-          {result._error && <div className="mt-0.5 text-[10px] text-red-400">âš  {result._error}</div>}
+          {result._error && <div className="mt-0.5 text-[10px] text-red-400">⚠ {result._error}</div>}
         </div>
         <ChevronRight className={`h-4 w-4 text-zinc-700 flex-shrink-0 mt-0.5 transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
@@ -593,7 +674,7 @@ function MatchCard({ result, settings }: { result: MatchResult; settings: Settin
             {[["Bridge", result.bridge], ["Opportunity", result.opportunity], ["Outcome", result.outcome], ["Why Now", result.whyNow]].map(([lbl, val]) => (
               <div key={String(lbl)}>
                 <div className="text-[10px] uppercase tracking-wider text-zinc-700 mb-1">{lbl}</div>
-                <div className="text-xs text-zinc-400 leading-relaxed">{val || "â€”"}</div>
+                <div className="text-xs text-zinc-400 leading-relaxed">{val || "—"}</div>
               </div>
             ))}
           </div>
@@ -608,7 +689,7 @@ function MatchCard({ result, settings }: { result: MatchResult; settings: Settin
               <div key={side} className="mb-2">
                 <div className="flex items-center gap-2 mb-1">
                   <Btn small onClick={() => genIntro(side)} disabled={!!loading}>
-                    {loading === side ? "Generatingâ€¦" : `â†’ ${side === "supply" ? result.supply.name : result.demand.name}`}
+                    {loading === side ? "Generating…" : `→ ${side === "supply" ? result.supply.name : result.demand.name}`}
                   </Btn>
                   {intro[side] && (
                     <button onClick={() => navigator.clipboard.writeText(intro[side])}
@@ -629,7 +710,7 @@ function MatchCard({ result, settings }: { result: MatchResult; settings: Settin
   );
 }
 
-// â”€â”€â”€ Station Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Station Section ──────────────────────────────────────────────────────────
 
 function StationSection({ settings, onRunSaved }: {
   settings: Settings;
@@ -652,6 +733,7 @@ function StationSection({ settings, onRunSaved }: {
   const abortRef  = useRef(false);
   const poolRef   = useRef<GroqKeyPool | null>(null);
   const cdRef     = useRef<ReturnType<typeof setInterval> | null>(null);
+  const { intel, fetchIntel } = useIntelCache();
 
   const sortFn = (a: MatchResult, b: MatchResult) => {
     const o = { Strong: 0, Actionable: 1, Weak: 2 };
@@ -675,7 +757,7 @@ function StationSection({ settings, onRunSaved }: {
     }
 
     const validKeys = settings.groqKeys.filter(Boolean);
-    if (!validKeys.length) { setGlobalErr("Add at least one Groq API key in Settings â†’ AI Keys to use AI scoring."); return; }
+    if (!validKeys.length) { setGlobalErr("Add at least one Groq API key in Settings → AI Keys to use AI scoring."); return; }
 
     const { pass, skipped, reason } = smartPrefilter(supply, demand, supplyCtx, demandCtx);
     setPrefilterInfo(reason);
@@ -687,6 +769,10 @@ function StationSection({ settings, onRunSaved }: {
     setIsRunning(true);
     setShowMatrix(true);
     abortRef.current = false;
+
+    // Best-effort intel fetch before scoring starts
+    const allEntities = [...supply, ...demand];
+    fetchIntel(allEntities.map((e) => ({ name: e.name, website: e.website }))).catch(() => {});
 
     const accumulated: MatchResult[] = [];
     let errors = 0;
@@ -715,7 +801,8 @@ function StationSection({ settings, onRunSaved }: {
           }, 1000);
         }
       },
-      abortRef
+      abortRef,
+      intel
     );
 
     setIsRunning(false);
@@ -778,22 +865,24 @@ function StationSection({ settings, onRunSaved }: {
           <DatasetInput label="Supply Side" isA
             onRecords={(r, ctx) => { setSupplyRecords(r); setSupplyCtx(ctx); }}
             sampleCSV={SAMPLE_SUPPLY_CSV}
-            ctxPlaceholder="e.g. Series Aâ€“B recruitment firms in North America" />
+            ctxPlaceholder="e.g. Series A–B recruitment firms in North America"
+            intel={intel} />
         </Card>
         <Card>
           <DatasetInput label="Demand Side" isA={false}
             onRecords={(r, ctx) => { setDemandRecords(r); setDemandCtx(ctx); }}
             sampleCSV={SAMPLE_DEMAND_CSV}
-            ctxPlaceholder="e.g. SaaS companies actively hiring in Q2" />
+            ctxPlaceholder="e.g. SaaS companies actively hiring in Q2"
+            intel={intel} />
         </Card>
       </div>
 
       {/* Info bar */}
       <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500">
-        <span>{supplyRecords.length} supply Ã— {demandRecords.length} demand = <span className="text-zinc-300 font-mono">{totalPairs.toLocaleString()} pairs</span></span>
+        <span>{supplyRecords.length} supply × {demandRecords.length} demand = <span className="text-zinc-300 font-mono">{totalPairs.toLocaleString()} pairs</span></span>
         {keyCount > 0 && (
           <span className="text-[#0BD5A8]">
-            {keyCount} Groq key{keyCount > 1 ? "s" : ""} pooled Â· effective batch delay ~{Math.max(2, Math.floor(5 / keyCount))}s
+            {keyCount} Groq key{keyCount > 1 ? "s" : ""} pooled · effective batch delay ~{Math.max(2, Math.floor(5 / keyCount))}s
           </span>
         )}
         {countdown > 0 && <span className="text-zinc-600">Next batch in {countdown}s</span>}
@@ -801,7 +890,7 @@ function StationSection({ settings, onRunSaved }: {
 
       {prefilterInfo && (
         <div className="text-xs text-zinc-600 border border-white/[0.06] rounded-lg px-3 py-2">
-          ðŸ” Prefilter: {prefilterInfo}
+          🔍 Prefilter: {prefilterInfo}
         </div>
       )}
 
@@ -815,7 +904,7 @@ function StationSection({ settings, onRunSaved }: {
       <div className="flex flex-wrap items-center gap-3">
         {/* Engine toggle */}
         <div className="flex rounded-lg border border-white/[0.08] overflow-hidden">
-          {([["groq","âš¡ Groq AI"],["local","ðŸŽ Local (instant)"]] as const).map(([e, lbl]) => (
+          {([["groq","⚡ Groq AI"],["local","🏎 Local (instant)"]] as const).map(([e, lbl]) => (
             <button key={e} onClick={() => setEngine(e)}
               className={`px-4 py-2 text-xs font-medium uppercase tracking-wider transition-colors ${engine === e ? "bg-[#0BD5A8]/10 text-[#0BD5A8]" : "text-zinc-600 hover:text-zinc-400"}`}>
               {lbl}
@@ -830,7 +919,7 @@ function StationSection({ settings, onRunSaved }: {
           </Btn>
         ) : (
           <>
-            <Btn onClick={() => { abortRef.current = true; }} variant="danger">â—¼ Stop</Btn>
+            <Btn onClick={() => { abortRef.current = true; }} variant="danger">◼ Stop</Btn>
             <Btn onClick={() => setShowMatrix(true)} variant="ghost">
               <Eye className="h-3.5 w-3.5" />View Matrix
             </Btn>
@@ -856,8 +945,8 @@ function StationSection({ settings, onRunSaved }: {
           <div className="flex items-center gap-3 text-xs text-zinc-500 flex-wrap">
             {isRunning && <span className="h-2 w-2 rounded-full bg-[#0BD5A8] animate-pulse" />}
             <span>{progress.current}/{progress.total}</span>
-            {progress.errors > 0 && <span className="text-red-400">Â· {progress.errors} errors</span>}
-            {progress.skipped > 0 && <span className="text-zinc-700">Â· {progress.skipped} prefiltered</span>}
+            {progress.errors > 0 && <span className="text-red-400">· {progress.errors} errors</span>}
+            {progress.skipped > 0 && <span className="text-zinc-700">· {progress.skipped} prefiltered</span>}
           </div>
         </div>
       )}
@@ -868,9 +957,9 @@ function StationSection({ settings, onRunSaved }: {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 flex-wrap">
               <span className="text-sm font-medium text-zinc-200">Results</span>
-              <span className="text-xs text-[#0BD5A8]">â—† {counts.strong} Strong</span>
-              <span className="text-xs text-amber-400">â—† {counts.actionable} Actionable</span>
-              <span className="text-xs text-zinc-600">â—† {counts.weak} Weak</span>
+              <span className="text-xs text-[#0BD5A8]">◆ {counts.strong} Strong</span>
+              <span className="text-xs text-amber-400">◆ {counts.actionable} Actionable</span>
+              <span className="text-xs text-zinc-600">◆ {counts.weak} Weak</span>
             </div>
             <button onClick={() => setShowWeak((s) => !s)}
               className={`text-xs px-2.5 py-1 rounded border transition-colors ${showWeak ? "border-white/20 text-zinc-300" : "border-white/[0.07] text-zinc-600 hover:text-zinc-400"}`}>
@@ -894,7 +983,7 @@ function StationSection({ settings, onRunSaved }: {
   );
 }
 
-// â”€â”€â”€ Simulator Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Simulator Section ────────────────────────────────────────────────────────
 
 const SEVEN_GATES = [
   { name: "Animus",    desc: "Curiosity / Drive",           q: "What's driving their interest?" },
@@ -910,9 +999,9 @@ type ThreadMsg = { role: "Me" | "Prospect"; text: string; analysis?: string };
 
 function SimulatorSection({ settings }: { settings: Settings }) {
   const [thread, setThread] = useLocalState<ThreadMsg[]>(STORAGE.simulator, [
-    { role: "Me",       text: "Noticed you're entering an active growth phase recently.\n\nI might be off base, but I'd guess most of this is handled through internal teams â€” which can make timelines harder to predict.\n\nI sometimes sit between supply and demand already in motion, so things tend to move with less delay.\n\nIs scaling capacity a priority over the next 60â€“90 days, or more exploratory?" },
+    { role: "Me",       text: "Noticed you're entering an active growth phase recently.\n\nI might be off base, but I'd guess most of this is handled through internal teams — which can make timelines harder to predict.\n\nI sometimes sit between supply and demand already in motion, so things tend to move with less delay.\n\nIs scaling capacity a priority over the next 60–90 days, or more exploratory?" },
     { role: "Prospect", text: "What's the price?" },
-    { role: "Me",       text: "Worth a quick call so I can understand the fit before putting a number on it. What does the next 60â€“90 days look like for you?" },
+    { role: "Me",       text: "Worth a quick call so I can understand the fit before putting a number on it. What does the next 60–90 days look like for you?" },
   ]);
   const [input,       setInput]       = useState("");
   const [question,    setQuestion]    = useState("How do I handle a prospect who says 'send me info'?");
@@ -1014,13 +1103,13 @@ function SimulatorSection({ settings }: { settings: Settings }) {
             <div className="flex gap-2">
               <input value={input} onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && addMsg()}
-                placeholder="Add prospect replyâ€¦"
+                placeholder="Add prospect reply…"
                 className="flex-1 bg-[#080C15] border border-white/[0.08] text-zinc-200 text-sm px-3 py-2 rounded-lg focus:outline-none focus:border-[#0BD5A8]/30" />
               <Btn onClick={addMsg} variant="teal">Add</Btn>
             </div>
             {lastProspectMsg && (
               <Btn small onClick={() => analyzeWithOR(lastProspectMsg.text)} disabled={analyzing} variant="ghost">
-                {analyzing ? "Analysingâ€¦" : "ðŸ§  Analyse last reply via 7 Gates"}
+                {analyzing ? "Analysing…" : "🧠 Analyse last reply via 7 Gates"}
               </Btn>
             )}
           </div>
@@ -1066,7 +1155,7 @@ function SimulatorSection({ settings }: { settings: Settings }) {
               {(["demand","supply"] as const).map((s) => (
                 <button key={s} onClick={() => setDraftSide(s)}
                   className={`flex-1 py-2 text-xs uppercase tracking-wider transition-colors ${draftSide === s ? "bg-[#0BD5A8]/10 text-[#0BD5A8] font-medium" : "text-zinc-600 hover:text-zinc-400"}`}>
-                  {s === "demand" ? "â†“ Demand (buyer)" : "â†‘ Supply (vendor)"}
+                  {s === "demand" ? "↓ Demand (buyer)" : "↑ Supply (vendor)"}
                 </button>
               ))}
             </div>
@@ -1081,7 +1170,7 @@ function SimulatorSection({ settings }: { settings: Settings }) {
               className="w-full bg-[#080C15] border border-white/[0.08] text-zinc-200 text-sm px-3 py-2 rounded-lg focus:outline-none focus:border-[#0BD5A8]/30" />
             <div className="flex gap-2">
               <Btn onClick={draftMessage} variant="teal" disabled={!draftCompany.trim() || drafting}>
-                {drafting ? "Draftingâ€¦" : "Generate Message"}
+                {drafting ? "Drafting…" : "Generate Message"}
               </Btn>
               {draftOutput && (
                 <Btn small onClick={() => navigator.clipboard.writeText(draftOutput)} variant="ghost">
@@ -1094,7 +1183,7 @@ function SimulatorSection({ settings }: { settings: Settings }) {
             )}
           </div>
           <div className={`rounded-lg border p-4 text-sm leading-relaxed whitespace-pre-line min-h-[160px] ${draftOutput ? "border-[#0BD5A8]/15 bg-[#0BD5A8]/5 text-zinc-200" : "border-white/[0.06] bg-[#080C15] text-zinc-600"}`}>
-            {draftOutput || "Generated message will appear here.\n\nThe 4-line anatomy:\n1. Context opener (Noticedâ€¦)\n2. Market friction (I might be off baseâ€¦)\n3. Adjacency positioning (I sometimes sit betweenâ€¦)\n4. Confirmation CTA (60â€“90 day priority check)"}
+            {draftOutput || "Generated message will appear here.\n\nThe 4-line anatomy:\n1. Context opener (Noticed…)\n2. Market friction (I might be off base…)\n3. Adjacency positioning (I sometimes sit between…)\n4. Confirmation CTA (60–90 day priority check)"}
           </div>
         </div>
       </Card>
@@ -1107,7 +1196,7 @@ function SimulatorSection({ settings }: { settings: Settings }) {
               className="w-full min-h-[100px] bg-[#080C15] border border-white/[0.08] text-zinc-200 text-sm px-3 py-2.5 rounded-lg focus:outline-none focus:border-[#0BD5A8]/30 resize-none" />
             <div className="flex flex-wrap gap-2">
               <Btn onClick={() => analyzeWithOR(question)} variant="teal" disabled={analyzing}>
-                {analyzing ? "Analysingâ€¦" : "Get Suggested Reply"}
+                {analyzing ? "Analysing…" : "Get Suggested Reply"}
               </Btn>
               {STARTERS.map((s) => (
                 <Btn key={s} small onClick={() => setQuestion(s)} variant="ghost">{s}</Btn>
@@ -1123,7 +1212,7 @@ function SimulatorSection({ settings }: { settings: Settings }) {
   );
 }
 
-// â”€â”€â”€ Calculator Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Calculator Section ───────────────────────────────────────────────────────
 
 function CalculatorSection() {
   const [msgs,       setMsgs]       = useState(300);
@@ -1198,7 +1287,7 @@ function CalculatorSection() {
   );
 }
 
-// â”€â”€â”€ Visualizer Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Visualizer Section ───────────────────────────────────────────────────────
 
 function VisualizerSection({ runs }: { runs: RunRecord[] }) {
   const totals = runs.reduce((a, r) => ({
@@ -1234,7 +1323,7 @@ function VisualizerSection({ runs }: { runs: RunRecord[] }) {
                 <div key={r.id}>
                   <div className="flex justify-between text-xs text-zinc-500 mb-1">
                     <span>{r.name}</span>
-                    <span className="text-zinc-600">{new Date(r.createdAt).toLocaleDateString()} Â· {r.matches.length} pairs</span>
+                    <span className="text-zinc-600">{new Date(r.createdAt).toLocaleDateString()} · {r.matches.length} pairs</span>
                   </div>
                   <div className="flex h-2 rounded-full overflow-hidden gap-px">
                     <div style={{ width: `${(r.strong / total) * 100}%` }} className="bg-[#0BD5A8] rounded-l-full" />
@@ -1263,7 +1352,7 @@ function VisualizerSection({ runs }: { runs: RunRecord[] }) {
   );
 }
 
-// â”€â”€â”€ Library Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Library Section ──────────────────────────────────────────────────────────
 
 function LibrarySection() {
   const [activeDoc, setActiveDoc] = useState<number | null>(null);
@@ -1271,28 +1360,28 @@ function LibrarySection() {
   const docs = [
     {
       title: "The 4-Line Anatomy",
-      summary: "Every connector message follows: Context Opener â†’ Market Friction â†’ Adjacency Positioning â†’ Confirmation CTA.",
-      content: `LINE 1 â€” CONTEXT OPENER
-Start with "Noticed [company] is..." â€” something observable and real. Not flattery.
+      summary: "Every connector message follows: Context Opener → Market Friction → Adjacency Positioning → Confirmation CTA.",
+      content: `LINE 1 — CONTEXT OPENER
+Start with "Noticed [company] is..." — something observable and real. Not flattery.
 
-LINE 2 â€” MARKET FRICTION
-"I might be off base, but I'd guess most of this is handled through [method] â€” which can make [instability]."
+LINE 2 — MARKET FRICTION
+"I might be off base, but I'd guess most of this is handled through [method] — which can make [instability]."
 Always hedge. You don't know their situation for certain.
 
-LINE 3 â€” ADJACENCY POSITIONING
+LINE 3 — ADJACENCY POSITIONING
 "I sometimes sit between..." or "I sometimes connect..."
 NEVER use "I help", "I offer", "we specialize", "we provide".
-You're already in the flow â€” not trying to get in.
+You're already in the flow — not trying to get in.
 
-LINE 4 â€” CONFIRMATION CTA
-"Is [X] a priority over the next 60â€“90 days, or is this more exploratory right now?"
+LINE 4 — CONFIRMATION CTA
+"Is [X] a priority over the next 60–90 days, or is this more exploratory right now?"
 Not a demo ask. Not a call request. Confirms intent only.`,
     },
     {
       title: "7 Core Rules",
       summary: "Non-negotiable constraints for every message you send.",
       content: `RULE 1: KEEP IT SHORT
-Under 100 words. 5â€“7 sentences max. If they scroll, you've lost them.
+Under 100 words. 5–7 sentences max. If they scroll, you've lost them.
 
 RULE 2: LEAD WITH THEM
 First sentence = about them. Never start with your name or company.
@@ -1301,38 +1390,38 @@ RULE 3: NO JARGON
 No "synergies", "leverage", "cutting-edge", "AI-powered pipeline". Write like a human.
 
 RULE 4: ONE OUTCOME
-State one clear outcome framed as access â€” not a feature list.
+State one clear outcome framed as access — not a feature list.
 
 RULE 5: CONFIRMATION CTA
-Not commitment. Not a demo. Just intent confirmation with a 60â€“90 day frame.
+Not commitment. Not a demo. Just intent confirmation with a 60–90 day frame.
 
 RULE 6: HEDGE ASSUMPTIONS
-"I might be off base", "I'd guess", "in my experience" â€” always soften.
+"I might be off base", "I'd guess", "in my experience" — always soften.
 
 RULE 7: SOUND LIKE YOU'RE IN THE MIDDLE
-"I sometimes sit between" â€” not "I help" or "I offer". Already in the flow.`,
+"I sometimes sit between" — not "I help" or "I offer". Already in the flow.`,
     },
     {
       title: "Signal Recognition Guide",
       summary: "The 5 market signals that predict a company is about to hire or buy.",
       content: `SIGNAL 1: FUNDING RAISED (Seed/Series A/B/C)
-â†’ Company just got capital to deploy. People are next.
+→ Company just got capital to deploy. People are next.
 Copy: "companies scaling after funding rounds"
 
 SIGNAL 2: PRODUCT LAUNCH OR MAJOR RELEASE
-â†’ New product = new team to build and support it.
+→ New product = new team to build and support it.
 Copy: "opening roles after product launch"
 
 SIGNAL 3: EXPANSION INTO NEW MARKET / GEOGRAPHY
-â†’ Growth requires headcount in new areas.
+→ Growth requires headcount in new areas.
 Copy: "companies ramping up operations in new regions"
 
 SIGNAL 4: NEW LARGE CLIENT OR PARTNERSHIP
-â†’ Delivery capacity needs to grow immediately.
+→ Delivery capacity needs to grow immediately.
 Copy: "teams scaling after new client additions"
 
 SIGNAL 5: HIGH VOLUME OF EXISTING JOB POSTINGS
-â†’ Predictive indicator of even more roles coming.
+→ Predictive indicator of even more roles coming.
 Copy: "entering active hiring windows"
 
 KEY PRINCIPLE: Reference market patterns, not specific scraped data.
@@ -1354,7 +1443,7 @@ CRITICAL DIFFERENCE:
 - Demand sees you as someone who removes friction from their search.
 - Supply sees you as someone who surfaces demand before anyone else knows it exists.
 
-Both sides get positioned through the same 4-line anatomy â€” but the value proposition is inverted.`,
+Both sides get positioned through the same 4-line anatomy — but the value proposition is inverted.`,
     },
     {
       title: "The Market-Level Framing Doctrine",
@@ -1374,11 +1463,11 @@ You are not a vendor doing research. You are a person who reads markets.
 THE SELF-SELECTION MECHANISM
 When you reference the market-level pattern, the recipient self-selects by replying.
 If the pattern is real for them, they respond. You've qualified them instantly.
-If it's not relevant, they don't respond â€” which saves you time too.`,
+If it's not relevant, they don't respond — which saves you time too.`,
     },
     {
       title: "Scaling With AI",
-      summary: "The 4-step system: Dream Email â†’ Variables â†’ Master Prompt â†’ Scale.",
+      summary: "The 4-step system: Dream Email → Variables → Master Prompt → Scale.",
       content: `STEP 1: WRITE YOUR DREAM EMAIL
 Forget AI exists. Write one perfect email to one real person.
 Never start with a template. Never copy what 99% of operators are doing.
@@ -1386,9 +1475,9 @@ This is the foundation. Garbage in, garbage out.
 
 STEP 2: IDENTIFY THE VARIABLES
 What changes if you send this to a different company in the same niche?
-â†’ Company name, role field, current method, friction description
+→ Company name, role field, current method, friction description
 What stays constant?
-â†’ Hedge language, CTA structure, timeframe (60â€“90 days), positioning frame
+→ Hedge language, CTA structure, timeframe (60–90 days), positioning frame
 
 STEP 3: TURN CHANGING PARTS INTO SLOTS
 [company_name], [role_field], [current_method], [instability_description]
@@ -1403,7 +1492,7 @@ at scale once you've written and validated your dream emails.`,
     },
     {
       title: "The Ouroboros Loop",
-      summary: "Signal â†’ Match â†’ Enrich â†’ Route â†’ Deal â†’ Learn â†’ Repeat.",
+      summary: "Signal → Match → Enrich → Route → Deal → Learn → Repeat.",
       content: `THE LOOP
 1. SIGNAL: Detect that a company is live (hiring, funding, expansion, launch)
 2. MATCH: Find the supply company that can serve this demand right now
@@ -1411,7 +1500,7 @@ at scale once you've written and validated your dream emails.`,
 4. ROUTE: Send the matched intro via the right channel
 5. DEAL: Track which intros convert to conversations and closes
 6. LEARN: Update your templates and scoring thresholds based on what worked
-7. REPEAT: The loop runs continuously â€” as markets change, your signal set evolves
+7. REPEAT: The loop runs continuously — as markets change, your signal set evolves
 
 KEY INSIGHT
 You are not a recruiter. You are not a broker. You are a router.
@@ -1422,19 +1511,19 @@ The deal flow is real. You're just deciding who gets in.`,
       title: "Wall of Winners",
       summary: "Real outcomes from operators using the Routing OS system.",
       content: `OPERATOR 01: First intro closed in 7 days using default sample data.
-â†’ Used local scoring, loaded default datasets, sent supply-side intro immediately.
+→ Used local scoring, loaded default datasets, sent supply-side intro immediately.
 
 OPERATOR 02: Turned one Groq AI run into a $12K/mo recurring client.
-â†’ 100 supply Ã— 50 demand. Found 3 Strong matches. Closed 1 in 18 days.
+→ 100 supply × 50 demand. Found 3 Strong matches. Closed 1 in 18 days.
 
 OPERATOR 03: Reused enriched cache to save time on 2nd and 3rd campaigns.
-â†’ Sparse data auto-enriched on first run. Subsequent runs used cached results.
+→ Sparse data auto-enriched on first run. Subsequent runs used cached results.
 
-OPERATOR 04: Added 3 Groq API keys and cut batch wait time by 3Ã—.
-â†’ Key pooling distributed load. 200 pairs scored in under 4 minutes.
+OPERATOR 04: Added 3 Groq API keys and cut batch wait time by 3×.
+→ Key pooling distributed load. 200 pairs scored in under 4 minutes.
 
-OPERATOR 05: Used OpenRouter free model for all message drafting â€” $0 spend.
-â†’ Gemma 3 27B free tier handled 300 message drafts in one session.`,
+OPERATOR 05: Used OpenRouter free model for all message drafting — $0 spend.
+→ Gemma 3 27B free tier handled 300 message drafts in one session.`,
     },
   ];
 
@@ -1454,7 +1543,7 @@ OPERATOR 05: Used OpenRouter free model for all message drafting â€” $0 spe
         <Card>
           <div className="flex items-center justify-between mb-3">
             <span className="font-medium text-zinc-200">{docs[activeDoc].title}</span>
-            <Btn small onClick={() => setActiveDoc(null)} variant="ghost">âœ• Close</Btn>
+            <Btn small onClick={() => setActiveDoc(null)} variant="ghost">✕ Close</Btn>
           </div>
           <pre className="text-xs text-zinc-400 leading-relaxed whitespace-pre-wrap font-sans">{docs[activeDoc].content}</pre>
         </Card>
@@ -1463,7 +1552,7 @@ OPERATOR 05: Used OpenRouter free model for all message drafting â€” $0 spe
   );
 }
 
-// â”€â”€â”€ Radar Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Radar Section ────────────────────────────────────────────────────────────
 
 function RadarSection() {
   return (
@@ -1490,7 +1579,7 @@ function RadarSection() {
   );
 }
 
-// â”€â”€â”€ Agents Section (Email APIs) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Agents Section (Email APIs) ─────────────────────────────────────────────
 
 function AgentsSection({ settings, setSettings }: { settings: Settings; setSettings: (s: Settings) => void }) {
   const [lookupName,    setLookupName]    = useState("");
@@ -1599,7 +1688,7 @@ function AgentsSection({ settings, setSettings }: { settings: Settings; setSetti
               placeholder="Domain or company (e.g. acme.com)" className={inp} />
             <Btn onClick={runLookup} variant="teal"
               disabled={!lookupName || !lookupDomain || lookupLoading}>
-              {lookupLoading ? "Looking upâ€¦" : "Find Email"}
+              {lookupLoading ? "Looking up…" : "Find Email"}
             </Btn>
             {lookupResult && (
               <div className="mt-2 rounded-lg bg-[#0BD5A8]/5 border border-[#0BD5A8]/15 px-3 py-2 text-xs font-mono text-[#0BD5A8]">
@@ -1607,7 +1696,7 @@ function AgentsSection({ settings, setSettings }: { settings: Settings; setSetti
               </div>
             )}
             <div className="text-[10px] text-zinc-700">
-              Uses: Apollo (if key set) â†’ Custom APIs â†’ Error
+              Uses: Apollo (if key set) → Custom APIs → Error
             </div>
           </div>
         </Card>
@@ -1619,7 +1708,7 @@ function AgentsSection({ settings, setSettings }: { settings: Settings; setSetti
               placeholder="Email to verify (e.g. alex@acme.com)" className={inp} />
             <Btn onClick={runVerify} variant="teal"
               disabled={!verifyEmail || verifyLoading}>
-              {verifyLoading ? "Verifyingâ€¦" : "Verify Email"}
+              {verifyLoading ? "Verifying…" : "Verify Email"}
             </Btn>
             {verifyResult && (
               <div className={`mt-2 rounded-lg px-3 py-2 text-xs font-mono ${verifyResult.toLowerCase().includes("valid") || verifyResult.toLowerCase().includes("deliverable") ? "bg-[#0BD5A8]/5 border border-[#0BD5A8]/15 text-[#0BD5A8]" : "bg-amber-400/5 border border-amber-400/15 text-amber-400"}`}>
@@ -1627,7 +1716,7 @@ function AgentsSection({ settings, setSettings }: { settings: Settings; setSetti
               </div>
             )}
             <div className="text-[10px] text-zinc-700">
-              Uses: Hunter (if key set) â†’ Custom APIs â†’ Error
+              Uses: Hunter (if key set) → Custom APIs → Error
             </div>
           </div>
         </Card>
@@ -1682,7 +1771,7 @@ function AgentsSection({ settings, setSettings }: { settings: Settings; setSetti
   );
 }
 
-// â”€â”€â”€ Platform Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Platform Section ─────────────────────────────────────────────────────────
 
 function PlatformSection() {
   const [query, setQuery] = useState("");
@@ -1692,7 +1781,7 @@ function PlatformSection() {
       <div className="grid gap-5 lg:grid-cols-2">
         <Card title="ICP Search" icon={Globe}>
           <input value={query} onChange={(e) => setQuery(e.target.value)}
-            placeholder="e.g. SaaS companies hiring sales in US, Series Aâ€“B"
+            placeholder="e.g. SaaS companies hiring sales in US, Series A–B"
             className="w-full bg-[#080C15] border border-white/[0.08] text-zinc-200 text-sm px-3 py-2.5 rounded-lg focus:outline-none focus:border-[#0BD5A8]/30 mb-3" />
           <Btn variant="teal">Search ICP</Btn>
         </Card>
@@ -1705,7 +1794,7 @@ function PlatformSection() {
   );
 }
 
-// â”€â”€â”€ Hub Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Hub Section ─────────────────────────────────────────────────────────────
 
 function HubSection({ leads }: { leads: Lead[] }) {
   const [q, setQ] = useState("");
@@ -1723,15 +1812,15 @@ function HubSection({ leads }: { leads: Lead[] }) {
       <div className="flex items-center gap-2 bg-[#0B0F1A] border border-white/[0.07] rounded-lg px-3 py-2">
         <Search className="h-3.5 w-3.5 text-zinc-600 flex-shrink-0" />
         <input value={q} onChange={(e) => setQ(e.target.value)}
-          placeholder="Search by name, title, company, industry, locationâ€¦"
+          placeholder="Search by name, title, company, industry, location…"
           className="flex-1 bg-transparent text-sm text-zinc-300 focus:outline-none placeholder:text-zinc-700" />
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {filtered.map((l) => (
           <div key={`${l.company}-${l.name}`} className="rounded-xl border border-white/[0.07] bg-[#0B0F1A] p-4 hover:border-[#0BD5A8]/20 transition-colors">
             <div className="font-medium text-zinc-100 text-sm">{l.name}</div>
-            <div className="text-xs text-zinc-500 mt-0.5">{l.title} Â· {l.company}</div>
-            <div className="text-xs text-zinc-700 mt-0.5">{l.industry} Â· {l.location} Â· {l.size}</div>
+            <div className="text-xs text-zinc-500 mt-0.5">{l.title} · {l.company}</div>
+            <div className="text-xs text-zinc-700 mt-0.5">{l.industry} · {l.location} · {l.size}</div>
             <div className="mt-2 flex flex-wrap gap-1">
               {l.signals.map((s) => <Pill key={s} accent>{s}</Pill>)}
             </div>
@@ -1743,7 +1832,7 @@ function HubSection({ leads }: { leads: Lead[] }) {
   );
 }
 
-// â”€â”€â”€ Ask Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Ask Section ─────────────────────────────────────────────────────────────
 
 function AskSection({ settings }: { settings: Settings }) {
   const [prompt,   setPrompt]   = useState("How do I price my first connector deal?");
@@ -1756,7 +1845,7 @@ function AskSection({ settings }: { settings: Settings }) {
     "How do I structure a two-sided deal?",
     "When should I route vs compose a message?",
     "How do I handle a prospect who asks for a deck?",
-    "What does 60â€“90 days mean in practice?",
+    "What does 60–90 days mean in practice?",
   ];
 
   const ask = async () => {
@@ -1785,7 +1874,7 @@ function AskSection({ settings }: { settings: Settings }) {
           <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)}
             className="w-full min-h-[120px] bg-[#080C15] border border-white/[0.08] text-zinc-200 text-sm px-3 py-2.5 rounded-lg focus:outline-none focus:border-[#0BD5A8]/30 resize-none mb-3" />
           <div className="flex flex-wrap gap-2">
-            <Btn onClick={ask} variant="teal" disabled={loading}>{loading ? "Thinkingâ€¦" : "Ask"}</Btn>
+            <Btn onClick={ask} variant="teal" disabled={loading}>{loading ? "Thinking…" : "Ask"}</Btn>
             {STARTERS.map((s) => (
               <Btn key={s} small onClick={() => setPrompt(s)} variant="ghost">{s}</Btn>
             ))}
@@ -1801,7 +1890,7 @@ function AskSection({ settings }: { settings: Settings }) {
   );
 }
 
-// â”€â”€â”€ Settings Section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Settings Section ─────────────────────────────────────────────────────────
 
 function SettingsSection({ settings, setSettings }: { settings: Settings; setSettings: (s: Settings) => void }) {
   const inp = "w-full bg-[#080C15] border border-white/[0.08] text-zinc-200 text-sm px-3 py-2.5 rounded-lg focus:outline-none focus:border-[#0BD5A8]/30";
@@ -1840,7 +1929,7 @@ function SettingsSection({ settings, setSettings }: { settings: Settings; setSet
             {groqKeys.map((k, i) => (
               <div key={i} className="flex gap-2">
                 <input type="password" value={k} onChange={(e) => updateGroqKey(i, e.target.value)}
-                  placeholder={`Groq key ${i + 1} â€” gsk_â€¦`} className={`${inp} flex-1`} />
+                  placeholder={`Groq key ${i + 1} — gsk_…`} className={`${inp} flex-1`} />
                 <Btn small onClick={() => removeGroqKey(i)} variant="danger">
                   <Trash2 className="h-3.5 w-3.5" />
                 </Btn>
@@ -1852,14 +1941,14 @@ function SettingsSection({ settings, setSettings }: { settings: Settings; setSet
           </Btn>
           {activeKeyCount > 0 && (
             <div className="mt-2 text-xs text-zinc-600">
-              {activeKeyCount} key{activeKeyCount > 1 ? "s" : ""} pooled Â· batch delay ~{effectiveDelay}s Â·
+              {activeKeyCount} key{activeKeyCount > 1 ? "s" : ""} pooled · batch delay ~{effectiveDelay}s ·
               throughput ~{Math.round(CONCURRENCY / ((effectiveDelay + 1) / 60))} pairs/min
             </div>
           )}
           <div className="mt-2">
             <a href="https://console.groq.com" target="_blank" rel="noreferrer"
               className="text-xs text-[#0BD5A8] hover:underline">
-              Get free Groq API keys â†’
+              Get free Groq API keys →
             </a>
           </div>
           <div className="mt-3">
@@ -1877,11 +1966,11 @@ function SettingsSection({ settings, setSettings }: { settings: Settings; setSet
               <label className={lbl}>
                 OpenRouter API Key{" "}
                 <a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer" className="text-[#0BD5A8]">
-                  (get free key â†’)
+                  (get free key →)
                 </a>
               </label>
               <input type="password" value={settings.openrouterKey}
-                onChange={upd("openrouterKey")} placeholder="sk-or-â€¦" className={inp} />
+                onChange={upd("openrouterKey")} placeholder="sk-or-…" className={inp} />
             </div>
             <div>
               <label className={lbl}>Model ID (paste full model string)</label>
@@ -1899,7 +1988,7 @@ function SettingsSection({ settings, setSettings }: { settings: Settings; setSet
                 <button key={m.id}
                   onClick={() => setSettings({ ...settings, openrouterModel: m.id })}
                   className={`w-full text-left text-xs px-2.5 py-1.5 rounded transition-colors ${settings.openrouterModel === m.id ? "bg-[#0BD5A8]/10 text-[#0BD5A8]" : "text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.05]"}`}>
-                  {m.id === settings.openrouterModel && "âœ“ "}{m.label}
+                  {m.id === settings.openrouterModel && "✓ "}{m.label}
                 </button>
               ))}
             </div>
@@ -1924,7 +2013,7 @@ function SettingsSection({ settings, setSettings }: { settings: Settings; setSet
                 onChange={upd("hunterKey")} className={inp} />
             </div>
             <p className="text-[10px] text-zinc-700">
-              Free company enrichment (Wikipedia, DuckDuckGo, Clearbit autocomplete) runs automatically for sparse records â€” no key needed.
+              Free company enrichment (Wikipedia, DuckDuckGo, Clearbit autocomplete) runs automatically for sparse records — no key needed.
             </p>
           </div>
         </Card>
@@ -1961,7 +2050,7 @@ function SettingsSection({ settings, setSettings }: { settings: Settings; setSet
   );
 }
 
-// â”€â”€â”€ Main App â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Main App ─────────────────────────────────────────────────────────────────
 
 export default function App() {
   const [section, setSection] = useState<SectionKey>("launcher");
@@ -1991,7 +2080,7 @@ export default function App() {
     if (top) {
       setInbound((prev) => [{
         from:      top.demand.name,
-        text:      `New match: ${top.supply.name} â†” ${top.demand.name} Â· ${top.category} (${top.score}) Â· ${top.whyNow}`,
+        text:      `New match: ${top.supply.name} ↔ ${top.demand.name} · ${top.category} (${top.score}) · ${top.whyNow}`,
         sentiment: top.category,
       }, ...prev]);
     }
@@ -2003,7 +2092,7 @@ export default function App() {
     <div className="min-h-screen bg-[#060910] text-zinc-100">
       <div className="mx-auto flex min-h-screen max-w-[1900px]">
 
-        {/* â”€â”€â”€ SIDEBAR â”€â”€ */}
+        {/* ─── SIDEBAR ── */}
         <aside className="hidden w-[240px] flex-shrink-0 border-r border-white/[0.06] bg-[#070A13] px-3 py-4 lg:flex lg:flex-col">
           <div className="flex items-center gap-3 px-2 mb-5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0BD5A8]/10 ring-1 ring-[#0BD5A8]/20">
@@ -2011,7 +2100,7 @@ export default function App() {
             </div>
             <div>
               <div style={{ fontFamily: "'Syne', sans-serif" }} className="text-sm font-bold text-white">Routing OS</div>
-              <div className="text-[10px] text-zinc-600">v2 Â· signal to deal</div>
+              <div className="text-[10px] text-zinc-600">v2 · signal to deal</div>
             </div>
           </div>
 
@@ -2056,7 +2145,7 @@ export default function App() {
           </div>
         </aside>
 
-        {/* â”€â”€â”€ MAIN â”€â”€â”€ */}
+        {/* ─── MAIN ─── */}
         <main className="flex-1 min-w-0 overflow-y-auto">
           {/* Top header */}
           <div className="border-b border-white/[0.06] bg-[#070A13] px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -2064,7 +2153,7 @@ export default function App() {
               <div style={{ fontFamily: "'Syne', sans-serif" }} className="text-xl font-bold text-white">
                 Routing OS <span className="text-[#0BD5A8]">v2</span>
               </div>
-              <p className="text-xs text-zinc-600 mt-0.5">Signal â†’ Match â†’ Enrich â†’ Route â†’ Deal</p>
+              <p className="text-xs text-zinc-600 mt-0.5">Signal → Match → Enrich → Route → Deal</p>
             </div>
             <div className="flex items-center gap-2">
               <StatBox label="Strong"     value={stats.strong}     accent />
@@ -2096,7 +2185,7 @@ export default function App() {
                   <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     {[
                       ["10 pairs/batch",       "Batches of 10 simultaneous Groq requests."],
-                      ["Multi-key pool",        "Add multiple Groq keys â€” load is distributed, delays shrink."],
+                      ["Multi-key pool",        "Add multiple Groq keys — load is distributed, delays shrink."],
                       ["Auto-enrich sparse",    "Name-only records hit free APIs (Wikipedia, DDG, Clearbit) before scoring."],
                       ["OpenRouter drafts",     "Use any OpenRouter model (including free) for all message drafting."],
                     ].map(([t, d]) => (
@@ -2125,12 +2214,12 @@ export default function App() {
             {section === "introductions" && (
               <div className="space-y-4">
                 <SectionTitle kicker="Introductions" title="Introduction Threads"
-                  desc="Expand any match in Station â†’ Draft Intro to generate connector-doctrine messages for both sides." />
+                  desc="Expand any match in Station → Draft Intro to generate connector-doctrine messages for both sides." />
                 {inbound.length === 0 ? (
                   <div className="rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-12 text-center">
                     <Mail className="h-8 w-8 text-zinc-700 mx-auto mb-3" />
                     <p className="text-zinc-600 text-sm">No intro threads yet.</p>
-                    <p className="text-zinc-700 text-xs mt-1">Run Station â†’ expand a match â†’ click Draft Intro.</p>
+                    <p className="text-zinc-700 text-xs mt-1">Run Station → expand a match → click Draft Intro.</p>
                   </div>
                 ) : inbound.map((x, i) => (
                   <div key={i} className="rounded-xl border border-white/[0.07] bg-[#0B0F1A] p-4 flex items-start justify-between gap-4">

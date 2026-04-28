@@ -7,7 +7,7 @@ export const MAX_PER_SIDE   = 100;
 
 export type Pair = { s: Entity; d: Entity };
 
-// â”€â”€â”€ Key Pool â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Key Pool ────────────────────────────────────────────────────────────────
 
 export class GroqKeyPool {
   private keys: string[];
@@ -32,7 +32,7 @@ export class GroqKeyPool {
         return { key: this.keys[j], index: j };
       }
     }
-    // All rate limited â€” use the one that unlocks soonest
+    // All rate limited — use the one that unlocks soonest
     const earliest = this.rateLimitedUntil.indexOf(Math.min(...this.rateLimitedUntil));
     this.idx = (earliest + 1) % this.keys.length;
     return { key: this.keys[earliest], index: earliest };
@@ -48,18 +48,18 @@ export class GroqKeyPool {
   }
 }
 
-// â”€â”€â”€ Groq API client â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Groq API client ─────────────────────────────────────────────────────────
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 
 const MATCH_SYSTEM_PROMPT = `You are a B2B connector intelligence engine. Evaluate whether a supply company and a demand company should be introduced.
 
 Evaluate on:
-1. Industry alignment â€” compatible sectors?
-2. Capability fit â€” can supply solve demand's specific problem right now?
-3. Signal timing â€” is demand in active buying mode based on their signals?
-4. Company scale compatibility â€” are these companies an appropriate size match?
-5. Keyword & context overlap â€” genuine mutual relevance?
+1. Industry alignment — compatible sectors?
+2. Capability fit — can supply solve demand's specific problem right now?
+3. Signal timing — is demand in active buying mode based on their signals?
+4. Company scale compatibility — are these companies an appropriate size match?
+5. Keyword & context overlap — genuine mutual relevance?
 
 If data is sparse or limited, use what's available and make a reasonable inference. Never refuse to score.
 
@@ -78,23 +78,40 @@ Strong = 70-100 (clear fit, route immediately)
 Actionable = 40-69 (good fit, pursue this quarter)
 Weak = 0-39 (possible future fit, no strong signal now)`;
 
-function buildUserMessage(s: Entity, d: Entity, sCtx: string, dCtx: string): string {
-  const fmt = (e: Entity, label: string) =>
-    `${label} company: ${e.name}
-${label} description: ${e.description || "(not provided â€” use name and industry to infer)"}
+export interface LiveIntel {
+  headlines:    string[];
+  signals:      string[];
+  lastActivity: string;
+}
+
+export type IntelMap = Record<string, LiveIntel>;
+
+function buildUserMessage(
+  s: Entity, d: Entity, sCtx: string, dCtx: string,
+  intelMap?: IntelMap
+): string {
+  const fmt = (e: Entity, label: string) => {
+    const intel    = intelMap?.[e.name];
+    const newsLine = intel?.headlines?.length
+      ? `\n${label} recent news: ${intel.headlines.slice(0, 2).join(" | ")}`
+      : "";
+    return `${label} company: ${e.name}
+${label} description: ${e.description || "(not provided — use name and industry to infer)"}
 ${label} signals: ${e.signals.join(", ") || "none"}
 ${label} industry: ${e.industry ?? "unknown"}
 ${label} location: ${e.location ?? "unknown"}
 ${label} size: ${e.size ?? "unknown"}
 ${label} website: ${e.website ?? "none"}
-${label} context: ${label === "Supply" ? sCtx : dCtx}`;
+${label} context: ${label === "Supply" ? sCtx : dCtx}${newsLine}`;
+  };
 
   return `${fmt(s, "Supply")}\n\n${fmt(d, "Demand")}`;
 }
 
 async function scoreOnce(
   s: Entity, d: Entity, sCtx: string, dCtx: string,
-  apiKey: string, model: string, keyIndex: number
+  apiKey: string, model: string, keyIndex: number,
+  intelMap?: IntelMap
 ): Promise<MatchResult> {
   const resp = await fetch(GROQ_URL, {
     method: "POST",
@@ -108,7 +125,7 @@ async function scoreOnce(
       temperature: 0.15,
       messages: [
         { role: "system", content: MATCH_SYSTEM_PROMPT },
-        { role: "user",   content: buildUserMessage(s, d, sCtx, dCtx) },
+        { role: "user",   content: buildUserMessage(s, d, sCtx, dCtx, intelMap) },
       ],
     }),
   });
@@ -149,7 +166,8 @@ async function scoreOnce(
 export async function scoreWithRetry(
   s: Entity, d: Entity, sCtx: string, dCtx: string,
   pool: GroqKeyPool, model: string,
-  retries = 3
+  retries = 3,
+  intelMap?: IntelMap
 ): Promise<MatchResult> {
   for (let attempt = 0; attempt < retries; attempt++) {
     const entry = pool.next();
@@ -157,7 +175,7 @@ export async function scoreWithRetry(
       return { supply: s, demand: d, score: 0, category: "Weak", bridge: "", opportunity: "", outcome: "", whyNow: "", brief: "", _error: "No Groq API keys configured" };
     }
     try {
-      return await scoreOnce(s, d, sCtx, dCtx, entry.key, model, entry.index);
+      return await scoreOnce(s, d, sCtx, dCtx, entry.key, model, entry.index, intelMap);
     } catch (e: unknown) {
       const err = e as { status?: number; message?: string };
       if (err?.status === 429) {
@@ -174,7 +192,7 @@ export async function scoreWithRetry(
   return { supply: s, demand: d, score: 0, category: "Weak", bridge: "", opportunity: "", outcome: "", whyNow: "", brief: "", _error: "Max retries exceeded" };
 }
 
-// â”€â”€â”€ Smart Prefilter â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Smart Prefilter ─────────────────────────────────────────────────────────
 
 const INCOMPATIBLE_INDUSTRY_PAIRS: [string, string][] = [
   ["construction", "fintech"],
@@ -209,7 +227,7 @@ export function smartPrefilter(
     ));
 
     for (const d of demand) {
-      // Rule 1: Always pass sparse data â€” let Groq decide
+      // Rule 1: Always pass sparse data — let Groq decide
       if (isSparse(s) || isSparse(d)) { pass.push({ s, d }); continue; }
 
       // Rule 2: Skip explicitly incompatible industries
@@ -226,7 +244,7 @@ export function smartPrefilter(
         }
       }
 
-      // Rule 4: Token overlap â‰¥ 1 = pass
+      // Rule 4: Token overlap ≥ 1 = pass
       const dToks = tokenize([d.name, d.description, d.industry ?? "", demandCtx, ...(d.signals ?? [])].join(" "));
       const overlap = dToks.filter((t) => sToks.has(t)).length;
       if (overlap >= 1) { pass.push({ s, d }); continue; }
@@ -244,7 +262,7 @@ export function smartPrefilter(
   return { pass, skipped, reason };
 }
 
-// â”€â”€â”€ Batch orchestrator â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Batch orchestrator ───────────────────────────────────────────────────────
 
 export async function batchScore(
   pairs:      Pair[],
@@ -253,7 +271,8 @@ export async function batchScore(
   pool:       GroqKeyPool,
   model:      string,
   onProgress: (current: number, result: MatchResult) => void,
-  abortRef:   React.MutableRefObject<boolean>
+  abortRef:   React.MutableRefObject<boolean>,
+  intelMap?:  IntelMap
 ): Promise<void> {
   const delay = pool.effectiveDelay();
 
@@ -262,7 +281,7 @@ export async function batchScore(
 
     const batch = pairs.slice(i, i + CONCURRENCY);
     const results = await Promise.all(
-      batch.map(({ s, d }) => scoreWithRetry(s, d, supplyCtx, demandCtx, pool, model))
+      batch.map(({ s, d }) => scoreWithRetry(s, d, supplyCtx, demandCtx, pool, model, 3, intelMap))
     );
     results.forEach((r, j) => onProgress(i + j + 1, r));
 

@@ -1,4 +1,4 @@
-// â”€â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Types ────────────────────────────────────────────────────────────────────
 
 export type Entity = {
   name: string;
@@ -60,7 +60,7 @@ export type EmailAPIConfig = {
 };
 
 export type Settings = {
-  groqKeys: string[];          // multiple keys â†’ pool
+  groqKeys: string[];          // multiple keys → pool
   openrouterKey: string;
   openrouterModel: string;
   apolloKey: string;
@@ -75,7 +75,7 @@ export type Settings = {
   model: string;
 };
 
-// â”€â”€â”€ Stop words â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Stop words ───────────────────────────────────────────────────────────────
 
 const STOP = new Set([
   "the","and","for","with","from","that","this","into","are","was","were",
@@ -96,7 +96,7 @@ export function tokenize(text: string): string[] {
 
 function uniq<T>(arr: T[]): T[] { return Array.from(new Set(arr)); }
 
-// â”€â”€â”€ Sparse detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Sparse detection ─────────────────────────────────────────────────────────
 
 export function isSparse(e: Entity): boolean {
   const descLen = e.description?.trim().length ?? 0;
@@ -104,7 +104,7 @@ export function isSparse(e: Entity): boolean {
   return descLen < 30 && sigLen < 20;
 }
 
-// â”€â”€â”€ Local Scorer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Local Scorer ─────────────────────────────────────────────────────────────
 
 export function getCategory(score: number): MatchCategory {
   if (score >= 70) return "Strong";
@@ -143,7 +143,7 @@ export function scorePair(supply: Entity, demand: Entity, context = ""): MatchRe
   return { supply, demand, score, category, bridge, opportunity, outcome, whyNow, brief };
 }
 
-// â”€â”€â”€ CSV / JSON Parser â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── CSV / JSON Parser ────────────────────────────────────────────────────────
 
 export function parseCSVText(raw: string): { headers: string[]; rows: Record<string, string>[] } {
   const lines = raw.trim().replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").filter(Boolean);
@@ -232,25 +232,25 @@ export function normalizeRecord(row: Record<string, string>): Entity {
   return entity;
 }
 
-// â”€â”€â”€ Copywriting: 4-line anatomy (connector playbook) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Copywriting: 4-line anatomy (connector playbook) ─────────────────────────
 
 export const COPY_SYSTEM_PROMPT = `You are a connector copywriter following the exact doctrine from the Connector Copywriting Playbook.
 
-Every message MUST follow the exact 4-line anatomy â€” no exceptions:
+Every message MUST follow the exact 4-line anatomy — no exceptions:
 
-LINE 1 â€” CONTEXT OPENER: Start with "Noticed [company/agency] is..." or "Noticed [company] places/works with..."
-  â†’ Reference something observable and real. NOT flattery. Shows you see real movement.
+LINE 1 — CONTEXT OPENER: Start with "Noticed [company/agency] is..." or "Noticed [company] places/works with..."
+  → Reference something observable and real. NOT flattery. Shows you see real movement.
 
-LINE 2 â€” MARKET FRICTION: Start with "I might be off base, but I'd guess..."
-  â†’ Reflect a timing pattern or friction they already recognise. Hedge always. Never diagnose.
-  â†’ Example: "...most of this is handled through [method] â€” which can make [instability]."
+LINE 2 — MARKET FRICTION: Start with "I might be off base, but I'd guess..."
+  → Reflect a timing pattern or friction they already recognise. Hedge always. Never diagnose.
+  → Example: "...most of this is handled through [method] — which can make [instability]."
 
-LINE 3 â€” ADJACENCY POSITIONING: Start with "I sometimes sit between..." or "I sometimes connect..."
-  â†’ NEVER use "I help", "I offer", "I provide", "we specialize"
-  â†’ Position yourself as already in the flow, not pitching from outside.
+LINE 3 — ADJACENCY POSITIONING: Start with "I sometimes sit between..." or "I sometimes connect..."
+  → NEVER use "I help", "I offer", "I provide", "we specialize"
+  → Position yourself as already in the flow, not pitching from outside.
 
-LINE 4 â€” CONFIRMATION CTA: End with "Is [X] a priority over the next 60â€“90 days, or is this more exploratory right now?"
-  â†’ NOT a call request. NOT a demo ask. Confirms intent only.
+LINE 4 — CONFIRMATION CTA: End with "Is [X] a priority over the next 60–90 days, or is this more exploratory right now?"
+  → NOT a call request. NOT a demo ask. Confirms intent only.
 
 NON-NEGOTIABLE RULES:
 - Under 100 words total (5-7 sentences)
@@ -258,9 +258,9 @@ NON-NEGOTIABLE RULES:
 - Zero jargon, zero corporate speak, zero "synergies"
 - Reference MARKET PATTERNS, never specific scraped data points ("I saw you posted 98 roles" = wrong)
 - Hedge ALL assumptions: "I might be off base", "I'd guess", "in my experience"
-- Sound like you already sit between deals â€” not like you're trying to get in
+- Sound like you already sit between deals — not like you're trying to get in
 - No ownership language ("your pipeline", "my clients")
-- Read it out loud â€” if it sounds stiff, rewrite it
+- Read it out loud — if it sounds stiff, rewrite it
 
 OUTPUT: Return ONLY the message text. No labels, no explanations.`;
 
@@ -270,30 +270,30 @@ export function generateLocalMessage(entity: Entity, side: "supply" | "demand", 
   const sig  = entity.signals[0] ?? (side === "demand" ? "recent activity" : "recent mandate wins");
 
   if (side === "demand") {
-    return `Noticed ${name} is entering an active growth phase recently.\n\nI might be off base, but I'd guess most of this is handled through a mix of internal teams and a few trusted suppliers â€” which can make timelines harder to predict when things accelerate.\n\nI sometimes connect teams opening new ${ind} conversations with suppliers already placing similar work, so things tend to move with less delay.\n\nIs scaling ${ind} capacity a priority over the next 60â€“90 days, or is this more exploratory right now?`;
+    return `Noticed ${name} is entering an active growth phase recently.\n\nI might be off base, but I'd guess most of this is handled through a mix of internal teams and a few trusted suppliers — which can make timelines harder to predict when things accelerate.\n\nI sometimes connect teams opening new ${ind} conversations with suppliers already placing similar work, so things tend to move with less delay.\n\nIs scaling ${ind} capacity a priority over the next 60–90 days, or is this more exploratory right now?`;
   } else {
-    return `Noticed ${name} places ${ind} solutions at companies in active growth cycles.\n\nI might be off base, but in my experience, most new mandates in this lane tend to come through referrals and retained relationships â€” which can create uneven flow across quarters.\n\nI sometimes sit between ${ind} suppliers and teams already starting live conversations, so activity tends to surface earlier and move more steadily.\n\nIs opening a few new client conversations a priority over the next 60â€“90 days, or is this more exploratory right now?`;
+    return `Noticed ${name} places ${ind} solutions at companies in active growth cycles.\n\nI might be off base, but in my experience, most new mandates in this lane tend to come through referrals and retained relationships — which can create uneven flow across quarters.\n\nI sometimes sit between ${ind} suppliers and teams already starting live conversations, so activity tends to surface earlier and move more steadily.\n\nIs opening a few new client conversations a priority over the next 60–90 days, or is this more exploratory right now?`;
   }
 }
 
 export function generateReply(msg: string): string {
   const m = msg.toLowerCase();
   if (m.includes("price") || m.includes("cost") || m.includes("how much"))
-    return "Worth a quick call so I can understand the fit before putting a number on it. What does the next 60â€“90 days look like for you?";
+    return "Worth a quick call so I can understand the fit before putting a number on it. What does the next 60–90 days look like for you?";
   if (m.includes("send") && (m.includes("info") || m.includes("deck") || m.includes("details")))
-    return "Happy to share a short summary â€” the useful part is a quick fit check first. Are you actively looking to solve this now, or more exploratory?";
+    return "Happy to share a short summary — the useful part is a quick fit check first. Are you actively looking to solve this now, or more exploratory?";
   if (m.includes("not interested") || m.includes("no thanks"))
-    return "Totally fair. If the timing shifts, I'm here. What's the biggest constraint right now â€” timing, budget, or something else?";
+    return "Totally fair. If the timing shifts, I'm here. What's the biggest constraint right now — timing, budget, or something else?";
   if (m.includes("who are you") || m.includes("what do you do"))
     return "I sit between two sides of a market and connect what already needs connecting. Right now I see a fit worth a quick look. Worth exploring?";
   if (m.includes("tell me more") || m.includes("more info") || m.includes("curious"))
-    return "I can send a short overview, but the real value is a 15-min fit check. Is this a priority for you over the next 60â€“90 days?";
+    return "I can send a short overview, but the real value is a 15-min fit check. Is this a priority for you over the next 60–90 days?";
   if (m.includes("busy") || m.includes("timing") || m.includes("later"))
-    return "Understood. What's the right window â€” next month, next quarter? I'll follow up then.";
+    return "Understood. What's the right window — next month, next quarter? I'll follow up then.";
   return "I'd keep the frame on fit and timing before anything else. Is this a live priority for you right now?";
 }
 
-// â”€â”€â”€ Defaults â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Defaults ─────────────────────────────────────────────────────────────────
 
 export const defaultDemand: Entity[] = [
   { name: "Aster Data",      description: "Fast-growing SaaS company scaling revenue and product orgs.",     signals: ["hiring 4 roles","raised Series B $24M"],    industry: "SaaS",        location: "US", size: "51-200" },

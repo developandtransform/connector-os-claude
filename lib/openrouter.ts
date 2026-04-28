@@ -59,7 +59,7 @@ export async function draftConnectorMessage(
 
 Company: ${entity.name}
 Industry: ${entity.industry ?? "unknown"}
-Description: ${entity.description || "(limited data â€” infer from name and industry)"}
+Description: ${entity.description || "(limited data — infer from name and industry)"}
 Signals: ${entity.signals.join(", ") || "none available"}
 Context: ${matchContext || "general connector outreach"}
 
